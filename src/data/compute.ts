@@ -154,6 +154,30 @@ export function computeSheet(accounts: Account[], balances: Map<string, number>,
   }
 }
 
+/**
+ * 섹터 비중(%) → 금액. 비중 합이 100%면 반올림 차액을 비중이 가장 큰 섹터에 붙여
+ * 섹터 금액 합계가 금융투자 총액과 정확히 같게 맞춤
+ */
+export function sectorAmountsFromShares(shares: Map<Sector, number>, total: number): Map<Sector, number> {
+  const out = new Map<Sector, number>()
+  let shareSum = 0
+  let amountSum = 0
+  let top: Sector | null = null
+  for (const [sector, pct] of shares) {
+    const amount = Math.round((total * pct) / 100)
+    out.set(sector, amount)
+    shareSum += pct
+    amountSum += amount
+    if (top === null || pct > (shares.get(top) ?? 0)) top = sector
+  }
+  if (top !== null && Math.abs(shareSum - 100) < 0.005) out.set(top, (out.get(top) ?? 0) + total - amountSum)
+  return out
+}
+
+/** 이번 달 금융투자 자산 잔액 합계 */
+export const investTotal = (accounts: Account[], balances: Map<string, number>) =>
+  accounts.filter((a) => a.kind === 'asset' && a.category === '금융투자').reduce((s, a) => s + (balances.get(a.id) ?? 0), 0)
+
 export function sectorList(values: MonthValues): { sector: Sector; amount: number; share: number }[] {
   const total = SECTORS.reduce((s, k) => s + (values.sectors.get(k) ?? 0), 0)
   return SECTORS.map((sector) => {
