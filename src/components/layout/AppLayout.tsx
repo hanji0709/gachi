@@ -2,7 +2,9 @@ import { useLayoutEffect, useRef } from 'react'
 import { Link, NavLink, useLocation } from 'react-router-dom'
 import { PageTransition } from '../../animation/PageTransition'
 import { SmoothScroll } from '../../animation/SmoothScroll'
+import { splitMonth } from '../../data/format'
 import { useIsMobile } from '../../hooks/useMediaQuery'
+import { useSettleMonth } from '../../pages/settle/useSettleMonth'
 import { NAV_ITEMS, findNavItem } from '../../navigation'
 import { Icon, Logo } from '../ui'
 import { MyMenu } from './MyMenu'
@@ -69,10 +71,13 @@ function MobileShell() {
   const { pathname } = useLocation()
   const headerRef = useHeaderHeight()
   const current = findNavItem(pathname)
+  // 월별 결산은 지금 보고 있는 달을 제목에 (예: 11월 결산)
+  const { month: settleMonth } = useSettleMonth()
+  const title = current?.path === '/settle' ? `${splitMonth(settleMonth).month}월 결산` : current?.mTitle
   return (
     <>
       <header className="m-header" ref={headerRef}>
-        <h1 className="m-header__title">{current?.mTitle ?? '가치성장'}</h1>
+        <h1 className="m-header__title">{title ?? '가치성장'}</h1>
         <MyMenu mobile />
       </header>
       <SmoothScroll>
