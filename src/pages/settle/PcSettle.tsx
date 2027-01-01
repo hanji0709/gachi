@@ -5,14 +5,14 @@ import { useSmoothPin } from '../../animation/useSmoothPin'
 import { useAuth } from '../../auth/AuthProvider'
 import { PageHead } from '../../components/layout/PageHead'
 import { Badge, Button, Card, CardHeader, Icon, IconButton, Money, OwnerTag, ProgressBar, SubBox } from '../../components/ui'
-import { diffTone, groupTotal, sectorTotal, summarizePnl } from '../../data/compute'
+import { diffTone, groupTotal, investTotal, sectorTotal, summarizePnl } from '../../data/compute'
 import { formatNumber, formatPct, formatWon, splitMonth } from '../../data/format'
 import { SECTORS, type AccountKind, type PnlGroup } from '../../data/ledger'
 import type { SettlementModel } from '../../data/useSettlement'
 import { AddAccountForm } from './AddAccountForm'
 import { ExcelUpload } from './ExcelUpload'
 import { AmountInput, DIFF_COLOR, SaveStatus } from './parts'
-import { closeRule, MONTH_BADGE, monthStatusOf, PNL_GROUP_TITLE, SECTOR_COLOR } from './shared'
+import { closeRule, MONTH_BADGE, monthStatusOf, PNL_GROUP_TITLE, SECTOR_COLOR, sharePct } from './shared'
 
 interface Props {
   model: SettlementModel
@@ -284,7 +284,22 @@ function MasterCard({ model }: { model: SettlementModel }) {
                   <tr key={a.id}>
                     <td className="strong">{a.name}</td>
                     <td>{a.category}</td>
-                    {tab === 'liability' && <td style={{ textAlign: 'right' }}>{a.interestRate === null ? '–' : `${a.interestRate.toFixed(2)}%`}</td>}
+                    {tab === 'liability' && (
+                      <td style={{ textAlign: 'right', padding: '8px 8px' }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                          <AmountInput
+                            label={`${a.name} 금리(%)`}
+                            decimal
+                            max={100}
+                            width={72}
+                            value={a.interestRate ?? undefined}
+                            disabled={model.locked}
+                            onCommit={(n) => void model.setRate(a.id, n)}
+                          />
+                          %
+                        </span>
+                      </td>
+                    )}
                     <td style={{ textAlign: 'right', padding: '8px 16px' }}>
                       <AmountInput
                         label={`${a.name} ${tab === 'asset' ? '가치금액' : '잔액'}`}
@@ -315,14 +330,13 @@ function MasterCard({ model }: { model: SettlementModel }) {
   )
 }
 
-/* ───────── 금융투자 섹터 비중 ───────── */
+/* ───────── 금융투자 섹터 비중: 비중(%)을 입력하면 금액은 금융투자 총액 × 비중으로 계산 ───────── */
 function SectorCard({ model }: { model: SettlementModel }) {
-  const masterInvest = model.accounts
-    .filter((a) => a.kind === 'asset' && a.category === '금융투자')
-    .reduce((s, a) => s + (model.cur.balances.get(a.id) ?? 0), 0)
+  const masterInvest = investTotal(model.accounts, model.cur.balances)
   const inputTotal = sectorTotal(model.cur)
-  const gap = masterInvest - inputTotal
-  const ok = gap === 0
+  const shareSum = masterInvest > 0 ? (inputTotal / masterInvest) * 100 : 0
+  const ok = masterInvest > 0 && inputTotal === masterInvest
+  const noTotal = masterInvest <= 0
   return (
     <Card style={{ marginTop: 20 }}>
       <div data-amount-scope="">
@@ -335,21 +349,21 @@ function SectorCard({ model }: { model: SettlementModel }) {
             </div>
           </SubBox>
           <SubBox style={{ background: ok ? 'var(--good-bg)' : 'var(--warn-bg)' }}>
-            <div className="label">입력 합계와의 차액</div>
-            <div style={{ marginTop: 6 }}>
-              <Money value={formatWon(gap)} size={22} unitSize={12} color={ok ? 'var(--good)' : 'var(--warn)'} />
+            <div className="label">비중 합계</div>
+            <div style={{ marginTop: 6, fontSize: 22, fontWeight: 700, color: ok ? 'var(--good)' : 'var(--warn)' }}>{formatNumber(shareSum, 2)}%</div>
+            <div style={{ fontSize: 12, color: ok ? 'var(--good)' : 'var(--warn)', marginTop: 2 }}>
+              {noTotal ? '금융투자 자산 금액을 먼저 입력해 주세요' : ok ? '100% 일치' : '비중 합계가 100%가 되게 맞춰 주세요'}
             </div>
-            <div style={{ fontSize: 12, color: ok ? 'var(--good)' : 'var(--warn)', marginTop: 2 }}>{ok ? '일치' : '섹터 금액 합계를 맞춰 주세요'}</div>
           </SubBox>
         </div>
         <div className="table-box" style={{ marginTop: 16 }}>
           <table className="table">
-            <caption className="sr-only">섹터별 금액과 비중</caption>
+            <caption className="sr-only">섹터별 비중과 금액</caption>
             <thead>
               <tr>
                 <th scope="col">섹터</th>
+                <th scope="col" style={{ textAlign: 'right' }}>비중(%)</th>
                 <th scope="col" style={{ textAlign: 'right' }}>금액</th>
-                <th scope="col" style={{ textAlign: 'right' }}>비중</th>
               </tr>
             </thead>
             <tbody>
@@ -362,10 +376,18 @@ function SectorCard({ model }: { model: SettlementModel }) {
                       {s}
                     </td>
                     <td style={{ textAlign: 'right', padding: '8px 16px' }}>
-                      <AmountInput label={`${s} 금액`} value={amount} disabled={model.locked} onCommit={(n) => void model.setSector(s, n)} />
+                      <AmountInput
+                        label={`${s} 비중(%)`}
+                        decimal
+                        max={100}
+                        width={100}
+                        value={sharePct(amount, masterInvest)}
+                        disabled={model.locked || noTotal}
+                        onCommit={(n) => void model.setSectorShare(s, n)}
+                      />
                     </td>
                     <td className="strong" style={{ textAlign: 'right' }}>
-                      {inputTotal > 0 ? `${Math.round(((amount ?? 0) / inputTotal) * 100)}%` : '–'}
+                      {amount === undefined ? '–' : `${formatWon(amount)}원`}
                     </td>
                   </tr>
                 )

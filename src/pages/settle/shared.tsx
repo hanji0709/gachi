@@ -56,3 +56,7 @@ export function closeRule(model: SettlementModel, members: Member[], me: Member 
         : `${waiting.join(', ')}님의 확인을 기다리는 중 · 둘 다 확인하면 마감할 수 있어요`
   return { people, closed, meConfirmed, canClose: allConfirmed && !closed, hint }
 }
+
+/** 섹터 금액 → 금융투자 총액 대비 비중(%, 소수 둘째 자리). 금액이 없으면 빈칸 */
+export const sharePct = (amount: number | undefined, total: number) =>
+  amount === undefined || total <= 0 ? undefined : Math.round((amount / total) * 10000) / 100

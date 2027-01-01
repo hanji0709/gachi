@@ -21,6 +21,8 @@ interface AmountInputProps {
   decimal?: boolean
   width?: number | string
   style?: CSSProperties
+  /** 이 값보다 크면 잘못된 입력 (예: 비중 100) */
+  max?: number
 }
 
 /**
@@ -29,7 +31,7 @@ interface AmountInputProps {
  * - 칸을 벗어나거나 Enter를 누르면 저장, Enter는 다음 칸으로 이동
  * - 엑셀에서 세로로 여러 칸을 복사해 붙여넣으면 아래 칸들에 차례로 채움
  */
-export function AmountInput({ label, value, onCommit, disabled, decimal, width = 140, style }: AmountInputProps) {
+export function AmountInput({ label, value, onCommit, disabled, decimal, width = 140, style, max }: AmountInputProps) {
   const [draft, setDraft] = useState<string | null>(null)
   const [invalid, setInvalid] = useState(false)
   const parse = decimal ? parseRate : parseAmount
@@ -43,7 +45,7 @@ export function AmountInput({ label, value, onCommit, disabled, decimal, width =
       return true
     }
     const n = parse(text)
-    if (n === null) {
+    if (n === null || (max !== undefined && n > max)) {
       setInvalid(true)
       return false
     }
@@ -91,7 +93,7 @@ export function AmountInput({ label, value, onCommit, disabled, decimal, width =
       inputMode={decimal ? 'decimal' : 'numeric'}
       aria-label={label}
       aria-invalid={invalid || undefined}
-      title={invalid ? '숫자만 입력할 수 있어요' : undefined}
+      title={invalid ? (max !== undefined ? `0~${max} 사이 숫자만 입력할 수 있어요` : '숫자만 입력할 수 있어요') : undefined}
       value={shown}
       disabled={disabled}
       placeholder="0"

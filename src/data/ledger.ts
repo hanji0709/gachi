@@ -234,6 +234,11 @@ export async function archiveAccount(accountId: string) {
   check(await supabase.from('accounts').update({ archived: true }).eq('id', accountId))
 }
 
+/** 부채 금리 변경 (계좌에 하나만 저장되므로 모든 달에 같이 적용) */
+export async function updateAccountRate(accountId: string, rate: number | null) {
+  check(await supabase.from('accounts').update({ interest_rate: rate }).eq('id', accountId))
+}
+
 export async function updateBudget(itemId: string, budget: number | null) {
   check(await supabase.from('pnl_items').update({ monthly_budget: budget }).eq('id', itemId))
 }

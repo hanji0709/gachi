@@ -6,14 +6,14 @@ import { FixedLayer } from '../../animation/SmoothScroll'
 import { useAuth } from '../../auth/AuthProvider'
 import { MFilterRow } from '../../components/layout/PageHead'
 import { Badge, Button, Card, Dot, Icon, IconButton, OwnerTag, ProgressBar } from '../../components/ui'
-import { groupTotal, sectorTotal, summarizePnl } from '../../data/compute'
+import { groupTotal, investTotal, sectorTotal, summarizePnl } from '../../data/compute'
 import { addMonths, formatNumber, formatPct, formatWon, splitMonth } from '../../data/format'
 import { SECTORS, type AccountKind, type PnlGroup } from '../../data/ledger'
 import type { SettlementModel } from '../../data/useSettlement'
 import { AddAccountForm } from './AddAccountForm'
 import { ExcelUpload } from './ExcelUpload'
 import { AmountInput, SaveStatus } from './parts'
-import { closeRule, MONTH_BADGE, monthStatusOf, PNL_GROUP_TITLE } from './shared'
+import { closeRule, MONTH_BADGE, monthStatusOf, PNL_GROUP_TITLE, sharePct } from './shared'
 
 interface Props {
   model: SettlementModel
@@ -46,7 +46,7 @@ function SectionHead({ title, right, expanded, onToggle }: { title: string; righ
 }
 
 /** 펼친 섹션 안 입력 행 */
-function InputRow({ title, sub, subTone, children }: { title: string; sub?: string; subTone?: 'bad'; children: ReactNode }) {
+function InputRow({ title, sub, subTone, children }: { title: string; sub?: ReactNode; subTone?: 'bad'; children: ReactNode }) {
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 0', borderTop: '1px solid var(--line)', minHeight: 44 }}>
       <div style={{ flex: 1, minWidth: 0 }}>
@@ -96,7 +96,26 @@ function MasterSection({ model, open, onToggle }: { model: SettlementModel; open
                   <InputRow
                     key={a.id}
                     title={a.name}
-                    sub={`${a.category}${a.interestRate === null ? '' : ` · ${a.interestRate.toFixed(2)}%`}`}
+                    sub={
+                      kind === 'liability' ? (
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, marginTop: 2 }}>
+                          {a.category} · 금리
+                          <AmountInput
+                            label={`${a.name} 금리(%)`}
+                            decimal
+                            max={100}
+                            width={60}
+                            value={a.interestRate ?? undefined}
+                            disabled={model.locked}
+                            onCommit={(n) => void model.setRate(a.id, n)}
+                            style={{ minHeight: 28, fontSize: 13, padding: '0 6px' }}
+                          />
+                          %
+                        </span>
+                      ) : (
+                        a.category
+                      )
+                    }
                   >
                     <AmountInput
                       label={`${a.name} 금액`}
@@ -145,11 +164,10 @@ export function MSettle({ model, month, thisMonth, onMonthChange }: Props) {
   const groups: PnlGroup[] = ['income', 'fixed', 'variable', 'saving']
   // 이번 달까지 최근 8개월
   const months = Array.from({ length: 8 }, (_, i) => addMonths(thisMonth, i - 7))
-  const masterInvest = model.accounts
-    .filter((a) => a.kind === 'asset' && a.category === '금융투자')
-    .reduce((sum, a) => sum + (model.cur.balances.get(a.id) ?? 0), 0)
+  const masterInvest = investTotal(model.accounts, model.cur.balances)
   const inputSectorTotal = sectorTotal(model.cur)
-  const sectorOk = masterInvest === inputSectorTotal
+  const sectorOk = masterInvest > 0 && masterInvest === inputSectorTotal
+  const shareSum = masterInvest > 0 ? (inputSectorTotal / masterInvest) * 100 : 0
 
   return (
     <>
@@ -305,7 +323,7 @@ export function MSettle({ model, month, thisMonth, onMonthChange }: Props) {
         <div data-amount-scope="">
           <SectionHead
             title="금융투자 섹터 비중"
-            right={<Badge tone={sectorOk ? 'good' : 'warn'}>{sectorOk ? '총액 일치' : '총액 불일치'}</Badge>}
+            right={<Badge tone={sectorOk ? 'good' : 'warn'}>{sectorOk ? '100% 일치' : `합계 ${formatNumber(shareSum, 2)}%`}</Badge>}
             expanded={open.sector}
             onToggle={() => toggle('sector')}
           />
@@ -315,14 +333,23 @@ export function MSettle({ model, month, thisMonth, onMonthChange }: Props) {
                 금융투자 총액 <b style={{ color: 'var(--text)' }}>{formatWon(masterInvest)}</b>
               </span>
               <span style={{ color: sectorOk ? 'var(--good)' : 'var(--warn)', fontWeight: 600 }}>
-                {sectorOk ? '일치' : `차액 ${formatNumber(masterInvest - inputSectorTotal)}`}
+                {masterInvest <= 0 ? '금융투자 금액 먼저 입력' : `비중 합계 ${formatNumber(shareSum, 2)}%`}
               </span>
             </div>
             {SECTORS.map((sec) => {
               const amount = model.cur.sectors.get(sec)
               return (
-                <InputRow key={sec} title={sec} sub={inputSectorTotal > 0 ? `비중 ${Math.round(((amount ?? 0) / inputSectorTotal) * 100)}%` : undefined}>
-                  <AmountInput label={`${sec} 금액`} width={128} value={amount} disabled={model.locked} onCommit={(n) => void model.setSector(sec, n)} />
+                <InputRow key={sec} title={sec} sub={amount === undefined ? undefined : `${formatWon(amount)}원`}>
+                  <AmountInput
+                    label={`${sec} 비중(%)`}
+                    decimal
+                    max={100}
+                    width={88}
+                    value={sharePct(amount, masterInvest)}
+                    disabled={model.locked || masterInvest <= 0}
+                    onCommit={(n) => void model.setSectorShare(sec, n)}
+                  />
+                  <span style={{ fontSize: 14, color: 'var(--text-sub)' }}>%</span>
                 </InputRow>
               )
             })}

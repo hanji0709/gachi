@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAuth } from '../auth/AuthProvider'
 import { toKoreanError } from '../lib/supabase'
+import { investTotal, sectorAmountsFromShares } from './compute'
 import { addMonths } from './format'
 import { useHouseholdRealtime } from './realtime'
 import {
@@ -12,6 +13,7 @@ import {
   fetchPnlItems,
   fetchSettlements,
   fetchValues,
+  updateAccountRate,
   updateBudget,
   updateSettlement,
   upsertBalances,
@@ -146,16 +148,44 @@ export function useSettlement(month: string) {
     })
 
   const setBalance = (accountId: string, amount: number) => {
-    patchCur((v) => v.balances.set(accountId, amount))
-    return run(async () => upsertBalances(await settlementId(), [{ accountId, amount }]))
+    // 금융투자 잔액이 바뀌면 섹터 금액도 같은 비중으로 다시 계산
+    const sectorRows: { sector: Sector; amount: number }[] = []
+    const account = data?.accounts.find((a) => a.id === accountId)
+    if (data && account?.kind === 'asset' && account.category === '금융투자' && data.cur.sectors.size > 0) {
+      const oldTotal = investTotal(data.accounts, data.cur.balances)
+      const next = new Map(data.cur.balances).set(accountId, amount)
+      const newTotal = investTotal(data.accounts, next)
+      if (oldTotal > 0 && newTotal !== oldTotal) {
+        const shares = new Map([...data.cur.sectors].map(([s, v]) => [s, (v / oldTotal) * 100] as const))
+        for (const [sector, v] of sectorAmountsFromShares(shares, newTotal)) if (v !== data.cur.sectors.get(sector)) sectorRows.push({ sector, amount: v })
+      }
+    }
+    patchCur((v) => {
+      v.balances.set(accountId, amount)
+      for (const r of sectorRows) v.sectors.set(r.sector, r.amount)
+    })
+    return run(async () => {
+      const id = await settlementId()
+      await upsertBalances(id, [{ accountId, amount }])
+      await upsertSectors(id, sectorRows)
+    })
   }
   const setEntry = (itemId: string, amount: number) => {
     patchCur((v) => v.entries.set(itemId, amount))
     return run(async () => upsertEntries(await settlementId(), [{ itemId, amount }]))
   }
-  const setSector = (sector: Sector, amount: number) => {
-    patchCur((v) => v.sectors.set(sector, amount))
-    return run(async () => upsertSectors(await settlementId(), [{ sector, amount }]))
+  /** 섹터 비중(%) 입력 → 금융투자 총액 × 비중으로 금액 계산해 저장 */
+  const setSectorShare = (sector: Sector, pct: number) => {
+    if (!data) return Promise.resolve()
+    const total = investTotal(data.accounts, data.cur.balances)
+    if (total <= 0) return Promise.resolve()
+    const shares = new Map([...data.cur.sectors].map(([s, v]) => [s, (v / total) * 100] as const)).set(sector, pct)
+    const rows: { sector: Sector; amount: number }[] = []
+    for (const [s, v] of sectorAmountsFromShares(shares, total)) if (v !== data.cur.sectors.get(s)) rows.push({ sector: s, amount: v })
+    patchCur((v) => {
+      for (const r of rows) v.sectors.set(r.sector, r.amount)
+    })
+    return run(async () => upsertSectors(await settlementId(), rows))
   }
   const setFx = (rate: number | null) =>
     run(async () => {
@@ -173,6 +203,11 @@ export function useSettlement(month: string) {
     run(async () => {
       setData((d) => d && { ...d, accounts: d.accounts.filter((a) => a.id !== accountId) })
       await archiveAccount(accountId)
+    })
+  const setRate = (accountId: string, rate: number | null) =>
+    run(async () => {
+      setData((d) => d && { ...d, accounts: d.accounts.map((a) => (a.id === accountId ? { ...a, interestRate: rate } : a)) })
+      await updateAccountRate(accountId, rate)
     })
   const setBudget = (itemId: string, budget: number | null) =>
     run(async () => {
@@ -239,7 +274,8 @@ export function useSettlement(month: string) {
     save,
     setBalance,
     setEntry,
-    setSector,
+    setSectorShare,
+    setRate,
     setFx,
     addAccount,
     removeAccount,
