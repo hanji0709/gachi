@@ -1,13 +1,18 @@
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
+import { useAuth } from '../../auth/AuthProvider'
 import { Button, Segmented, SubBox } from '../../components/ui'
 import { formatNumber, parseAmount } from '../../data/format'
 import { PRESETS, reachYear, simulate, type Assumptions, type FireData, type PresetName } from './fireModel'
 import type { ForecastBasis, ForecastView } from './FireCharts'
 
-type RateKey = 're' | 'fin' | 'dep' | 'etc' | 'inf'
+type GrowthKey = 're' | 'fin' | 'dep' | 'etc'
+type RateKey = GrowthKey | 'inf'
 type MoneyKey = 'invest' | 'repay'
-/** 입력 중인 가정 (글자 그대로 들고 있다가 '예측해보기'에서 숫자로 바꿈) */
-type Draft = Record<RateKey | MoneyKey, string> & { years: number }
+/** 입력 중인 가정 (글자 그대로 들고 있다가 '예측해보기'에서 숫자로 바꿈). 성장률은 프리셋별로 따로 들고 있음 */
+type Draft = Record<'inf' | MoneyKey, string> & { years: number }
+type GrowthDraft = Record<GrowthKey, string>
+type Growth = Record<GrowthKey, number>
+const GROWTH_KEYS: GrowthKey[] = ['re', 'fin', 'dep', 'etc']
 
 const RATE_ROWS: { key: RateKey; label: string }[] = [
   { key: 're', label: '부동산' },
@@ -29,17 +34,42 @@ const REF_RETURNS = [
   { k: '나스닥100', v: '19~20%' },
 ]
 
-function parseDraft(d: Draft): Assumptions | null {
-  const rate = (s: string) => {
-    const n = Number(s.replace(/[%\s]/g, ''))
-    return s.trim() !== '' && Number.isFinite(n) && n > -100 && n < 100 ? n : null
-  }
-  const out: Partial<Assumptions> = { years: d.years }
-  for (const { key } of RATE_ROWS) {
-    const n = rate(d[key])
+const parseRateText = (s: string) => {
+  const n = Number(s.replace(/[%\s]/g, ''))
+  return s.trim() !== '' && Number.isFinite(n) && n > -100 && n < 100 ? n : null
+}
+
+function parseGrowth(g: GrowthDraft): Growth | null {
+  const out: Partial<Growth> = {}
+  for (const k of GROWTH_KEYS) {
+    const n = parseRateText(g[k])
     if (n === null) return null
-    out[key] = n
+    out[k] = n
   }
+  return out as Growth
+}
+
+const defaultGrowth = (p: PresetName): GrowthDraft =>
+  Object.fromEntries(GROWTH_KEYS.map((k) => [k, String(PRESETS[p][k])])) as GrowthDraft
+
+/** 보수·기본·낙관 성장률을 브라우저에 저장 (가구별). 저장소를 못 쓰면 기본값 */
+const storageKey = (householdId: string) => `gachi.fire.presets.${householdId}`
+function loadPresetDrafts(householdId: string): Record<PresetName, GrowthDraft> {
+  const out = { 보수: defaultGrowth('보수'), 기본: defaultGrowth('기본'), 낙관: defaultGrowth('낙관') }
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey(householdId)) ?? 'null') as Partial<Record<PresetName, Partial<GrowthDraft>>> | null
+    for (const p of PRESET_NAMES) for (const k of GROWTH_KEYS) if (typeof saved?.[p]?.[k] === 'string') out[p][k] = saved[p]![k]!
+  } catch {
+    /* 저장소 없음: 기본값 사용 */
+  }
+  return out
+}
+
+function parseDraft(d: Draft, g: GrowthDraft): Assumptions | null {
+  const growth = parseGrowth(g)
+  const inf = parseRateText(d.inf)
+  if (!growth || inf === null) return null
+  const out: Partial<Assumptions> = { years: d.years, ...growth, inf }
   for (const { key } of MONEY_ROWS) {
     const n = parseAmount(d[key])
     if (n === null) return null
@@ -48,60 +78,76 @@ function parseDraft(d: Draft): Assumptions | null {
   return out as Assumptions
 }
 
-/** 미래 예측 상태: 프리셋 · 입력 중 가정 · 실제 예측에 쓴 가정 · 차트 보기 */
+/** 미래 예측 상태: 프리셋(보수·기본·낙관 각각 성장률 수정·저장) · 입력 중 가정 · 실제 예측에 쓴 가정 · 차트 보기 */
 export function useForecast(data: FireData) {
-  const initial: Draft = {
-    re: String(PRESETS.기본.re),
-    fin: String(PRESETS.기본.fin),
-    dep: String(PRESETS.기본.dep),
-    etc: String(PRESETS.기본.etc),
-    inf: '2.5',
-    invest: formatNumber(data.invest),
-    repay: formatNumber(data.repay),
-    years: 20,
-  }
-  const [draft, setDraft] = useState<Draft>(initial)
-  const [preset, setPreset] = useState<PresetName | null>('기본')
-  const [applied, setApplied] = useState<Assumptions>(() => parseDraft(initial)!)
+  const { household } = useAuth()
+  const householdId = household?.id ?? 'local'
+  const [presetDrafts, setPresetDrafts] = useState(() => loadPresetDrafts(householdId))
+  const [draft, setDraft] = useState<Draft>({ inf: '2.5', invest: formatNumber(data.invest), repay: formatNumber(data.repay), years: 20 })
+  const [preset, setPreset] = useState<PresetName>('기본')
+  /** 시나리오별 성장률 (입력값이 잘못됐으면 원래 기본값) */
+  const growthOf = (drafts: Record<PresetName, GrowthDraft>) =>
+    Object.fromEntries(PRESET_NAMES.map((p) => [p, parseGrowth(drafts[p]) ?? PRESETS[p]])) as Record<PresetName, Growth>
+  const [applied, setApplied] = useState<Assumptions>(() => parseDraft(draft, presetDrafts.기본)!)
+  const [appliedGrowth, setAppliedGrowth] = useState(() => growthOf(presetDrafts))
   const [view, setView] = useState<ForecastView>('금융투자자산')
   const [basis, setBasis] = useState<ForecastBasis>('명목')
 
-  const parsed = parseDraft(draft)
-  const dirty = !parsed || JSON.stringify(parsed) !== JSON.stringify(applied)
+  useEffect(() => {
+    try {
+      localStorage.setItem(storageKey(householdId), JSON.stringify(presetDrafts))
+    } catch {
+      /* 저장 못 해도 이번 화면에서는 유지 */
+    }
+  }, [householdId, presetDrafts])
+
+  const growthDraft = presetDrafts[preset]
+  const parsed = parseDraft(draft, growthDraft)
+  const allValid = Boolean(parsed) && PRESET_NAMES.every((p) => parseGrowth(presetDrafts[p]))
+  const dirty =
+    !parsed || JSON.stringify(parsed) !== JSON.stringify(applied) || JSON.stringify(growthOf(presetDrafts)) !== JSON.stringify(appliedGrowth)
 
   const result = useMemo(() => {
     const base = simulate(data, applied)
-    const scen = (p: PresetName) => simulate(data, { ...applied, ...PRESETS[p] })
+    const scen = (p: PresetName) => simulate(data, { ...applied, ...appliedGrowth[p] })
     const low = scen('보수')
     const high = scen('낙관')
     const scenarios = PRESET_NAMES.map((name) => {
       const pts = name === '보수' ? low : name === '낙관' ? high : scen('기본')
-      return { name, rates: PRESETS[name], y10: pts[Math.min(10, pts.length - 1)]?.net ?? 0, yEnd: pts[pts.length - 1]?.net ?? 0, reach: reachYear(pts) }
+      return { name, rates: appliedGrowth[name], y10: pts[Math.min(10, pts.length - 1)]?.net ?? 0, yEnd: pts[pts.length - 1]?.net ?? 0, reach: reachYear(pts) }
     })
     return { base, low, high, reach: reachYear(base), lowReach: reachYear(low), highReach: reachYear(high), scenarios }
-  }, [data, applied])
+  }, [data, applied, appliedGrowth])
+
+  const isDefault = GROWTH_KEYS.every((k) => parseRateText(growthDraft[k]) === PRESETS[preset][k])
 
   return {
     draft,
+    growthDraft,
     preset,
+    isDefault,
     applied,
     dirty,
-    valid: Boolean(parsed),
+    valid: allValid,
     view,
     setView,
     basis,
     setBasis,
     result,
     setField: (key: RateKey | MoneyKey, v: string) => {
-      setDraft((d) => ({ ...d, [key]: v }))
-      if (key !== 'inf' && key !== 'invest' && key !== 'repay') setPreset(null)
+      if (key === 'inf' || key === 'invest' || key === 'repay') setDraft((d) => ({ ...d, [key]: v }))
+      // 성장률은 지금 고른 프리셋에 저장 → 다른 프리셋을 눌렀다 와도 그대로
+      else setPresetDrafts((all) => ({ ...all, [preset]: { ...all[preset], [key]: v } }))
     },
     setYears: (years: number) => setDraft((d) => ({ ...d, years })),
-    choosePreset: (p: PresetName) => {
-      setPreset(p)
-      setDraft((d) => ({ ...d, ...Object.fromEntries(Object.entries(PRESETS[p]).map(([k, v]) => [k, String(v)])) }))
+    choosePreset: (p: PresetName) => setPreset(p),
+    /** 지금 프리셋 성장률을 처음 기본값으로 */
+    resetPreset: () => setPresetDrafts((all) => ({ ...all, [preset]: defaultGrowth(preset) })),
+    run: () => {
+      if (!parsed || !allValid) return
+      setApplied(parsed)
+      setAppliedGrowth(growthOf(presetDrafts))
     },
-    run: () => parsed && setApplied(parsed),
   }
 }
 
@@ -123,14 +169,21 @@ function AssumeRow({ id, label, value, unit, onChange }: { id: string; label: st
 export function AssumptionsPanel({ f, recentMonths }: { f: Forecast; recentMonths: number }) {
   return (
     <>
-      <Segmented label="프리셋" block options={PRESET_NAMES} value={f.preset ?? ''} onChange={(v) => f.choosePreset(v as PresetName)} />
-      {!f.preset && <div className="micro" style={{ marginTop: 6 }}>성장률을 직접 입력했어요</div>}
+      <Segmented label="프리셋" block options={PRESET_NAMES} value={f.preset} onChange={(v) => f.choosePreset(v as PresetName)} />
+      <div className="micro" style={{ marginTop: 6, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+        <span>{f.isDefault ? `${f.preset} 기본값이에요` : `${f.preset} 성장률을 직접 바꿨어요 · 자동 저장`}</span>
+        {!f.isDefault && (
+          <button type="button" onClick={f.resetPreset} style={{ border: 'none', background: 'none', padding: 0, color: 'var(--violet-700)', fontWeight: 600, fontSize: 'inherit' }}>
+            기본값으로
+          </button>
+        )}
+      </div>
 
       <div className="fire-assume__group" style={{ margin: '18px 0 2px' }}>
         연간 성장률
       </div>
       {RATE_ROWS.map((r) => (
-        <AssumeRow key={r.key} id={`fire-g-${r.key}`} label={r.label} value={f.draft[r.key]} unit="%" onChange={(v) => f.setField(r.key, v)} />
+        <AssumeRow key={r.key} id={`fire-g-${r.key}`} label={r.label} value={r.key === 'inf' ? f.draft.inf : f.growthDraft[r.key]} unit="%" onChange={(v) => f.setField(r.key, v)} />
       ))}
 
       <div className="fire-assume__group" style={{ margin: '14px 0 2px' }}>
